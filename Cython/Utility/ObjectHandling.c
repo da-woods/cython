@@ -3402,3 +3402,61 @@ static int __Pyx_PyDict_NextRef(PyObject *p, Py_ssize_t *ppos, PyObject **pkey, 
     return result;
 }
 #endif
+
+////////////////////////// VectorcallToTupleAndDict.proto ///////////////////////////////////
+
+static int __Pyx_VectorcallToTupleAndDict(
+    PyObject *const *args, size_t nargsf, PyObject *kwnames,
+    PyObject **args_tuple, PyObject **kwds_dict); /* proto */
+
+////////////////////////// VectorcallToTupleAndDict ///////////////////////////////////
+//@requires: ObjectHandling.c::TupleFromArray
+
+static int __Pyx_VectorcallToTupleAndDict(
+    PyObject *const *args, size_t nargsf, PyObject *kwnames,
+    PyObject **args_tuple, PyObject **kwds_dict) {
+
+    *args_tuple = NULL;
+    *kwds_dict = NULL;
+    
+    Py_ssize_t nargs = __Pyx_PyVectorcall_NARGS(nargsf);
+    Py_ssize_t kw_size = kwnames ? __Pyx_PyTuple_GET_SIZE(kwnames) : 0;
+#if !CYTHON_ASSUME_SAFE_SIZE
+    if (unlikely(kw_size == -1)) {
+        return -1;
+    }
+#endif
+    if (kw_size) {
+        *kwds_dict = __Pyx_PyDict_NewPresized(kw_size);
+        if (unlikely(!*kwds_dict)) {
+            return -1;
+        }
+        for (Py_ssize_t i=0; i<kw_size; ++i) {
+            PyObject *v = args[nargs + i];
+            PyObject *k = __Pyx_PyTuple_GET_ITEM(kwnames, i);
+#if !CYTHON_ASSUME_SAFE_MACROS
+            if (unlikely(!k)) {
+                goto bad;
+            }
+#endif
+
+            if (unlikely(PyDict_SetItem(*kwds_dict, k, v) < 0)) {
+                goto bad;
+            }
+        }
+    }
+
+    if (nargs) {
+        *args_tuple = __Pyx_PyTuple_FromArray(args, nargs);
+        if (unlikely(!*args_tuple)) {
+            goto bad;
+        }
+    } else {
+        *args_tuple = __Pyx_NewRef(EMPTY(tuple));
+    }
+
+    return 0;
+  bad:
+    Py_CLEAR(*kwds_dict);
+    return -1;
+}
