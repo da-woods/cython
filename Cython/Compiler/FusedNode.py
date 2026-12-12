@@ -593,9 +593,9 @@ class FusedCFuncDefNode(StatListNode):
             f"""
                 # PROCESSING ARGUMENT {arg_tuple_idx}
                 if {arg_tuple_idx} < arg_count:
-                    arg = (<tuple>args)[{arg_tuple_idx}]
-                elif kwargs is not None and '{arg.name}' in <dict>kwargs:
-                    arg = (<dict>kwargs)['{arg.name}']
+                    arg = __Pyx_IndexFusedSelectionArgs(args_data, {arg_tuple_idx})
+                elif kwargs is not None and __Pyx_IndexFusedSelectionKwds_Contains(kwargs, '{arg.name}'):
+                    arg = __Pyx_IndexFusedSelectionKwds(args_data, kwargs, '{arg.name}')
                 else:
             """
         )
@@ -634,6 +634,16 @@ class FusedCFuncDefNode(StatListNode):
                 cdef extern from *:
                     type __Pyx_ImportNumPyArrayTypeIfAvailable()
 
+                    # Struct to smuggle vectorcall arguments across a Python call boundary
+                    ctypedef struct __pyx_FusedSelectionCallArgs:
+                        pass
+                    __pyx_FusedSelectionCallArgs *__pyx_FusedSelectionCallArgs_get(args) except NULL
+                    Py_ssize_t __Pyx_IndexFusedSelectionArgs_len(__pyx_FusedSelectionCallArgs *args) except -1
+                    Py_ssize_t __Pyx_IndexFusedSelectionKwds_Size(kwds) except -1
+                    object __Pyx_IndexFusedSelectionArgs(__pyx_FusedSelectionCallArgs *args, Py_ssize_t index)
+                    int __Pyx_IndexFusedSelectionKwds_Contains(kwds, name) except -1
+                    object __Pyx_IndexFusedSelectionKwds(__pyx_FusedSelectionCallArgs *args, kwds, name)
+
                     # from FusedFunction utility code
                     object __pyx_ff_match_signatures_single(dict signatures, dest_type)
                     object __pyx_ff_match_signatures(dict signatures, tuple dest_sig, dict sigindex)
@@ -646,14 +656,16 @@ class FusedCFuncDefNode(StatListNode):
 
         pyx_code.put_chunk(
             """
-                def __pyx_fused_cpdef(signatures, args, kwargs, defaults, _fused_sigindex={}):
+                def __pyx_fused_cpdef(signatures, args, kwargs, defaults, _fused_sigindex={}, /):
                     # FIXME: use a typed signature - currently fails badly because
                     #        default arguments inherit the types we specify here!
 
-                    if kwargs is not None and not <dict> kwargs:
+                    args_data = __pyx_FusedSelectionCallArgs_get(args)
+
+                    if kwargs is not None and not __Pyx_IndexFusedSelectionKwds_Size(kwargs):
                         kwargs = None
 
-                    arg_count = len(<tuple> args)
+                    arg_count = __Pyx_IndexFusedSelectionArgs_len(args_data)
 
                     # instance check body
             """)
@@ -780,6 +792,7 @@ class FusedCFuncDefNode(StatListNode):
             )
 
         fragment_code = pyx_code.getvalue()
+        print(fragment_code)
         # print(decl_code.getvalue())
         # print(fragment_code)
         # print(''.join(f"{i:3d}  {line}" for i, line in enumerate(fragment_code.splitlines(keepends=True))))
@@ -904,8 +917,8 @@ class FusedCFuncDefNode(StatListNode):
         Create the __signatures__ dict of PyCFunctionNode specializations.
         """
         # For the moment, fused functions do not support METH_FASTCALL
-        for node in nodes:
-            node.entry.signature.use_fastcall = node.entry.signature.FastcallUsed.NO
+        #for node in nodes:
+        #    node.entry.signature.use_fastcall = node.entry.signature.FastcallUsed.NO
 
         signatures = [StringEncoding.EncodedString(node.specialized_signature_string)
                       for node in nodes]
@@ -954,7 +967,7 @@ class FusedCFuncDefNode(StatListNode):
             fused_func.generate_evaluation_code(code)
 
             code.putln(
-                f"__Pyx_as_FusedFunctionObject({fused_func.result()})->__signatures__ = {signatures.result()};")
+                f"__Pyx_FusedFunction_setup_signatures({fused_func.result()}, {signatures.result()});")
 
             signatures.generate_giveref(code)
             signatures.generate_post_assignment_code(code)

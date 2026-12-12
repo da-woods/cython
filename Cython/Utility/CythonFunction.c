@@ -1240,6 +1240,7 @@ static PyObject * __Pyx_CyFunction_CallMethod(PyObject *func, PyObject *self, Py
         }
         break;
     default:
+        *((volatile int*)NULL) = 5;
         PyErr_SetString(PyExc_SystemError, "Bad call flags for CyFunction");
         return NULL;
     }
@@ -1605,13 +1606,25 @@ typedef struct {
 } __pyx_FusedSelectionCallArgs;
 
 #define __pyx_FusedSelectionCallArgs_get(args) (__pyx_FusedSelectionCallArgs *)PyCapsule_GetPointer(args, "__pyx_FusedSelectionCallArgs")
-static PyObject *__Pyx_IndexFusedSelectionArgs(__pyx_FusedSelectionCallArgs *args, Py_ssize_t index); /* proto */
-static PyObject *__Pyx_IndexFusedSelectionKwds(__pyx_FusedSelectionCallArgs *args, PyObject *kwnames, PyObject *name); /* proto */
+#define __Pyx_IndexFusedSelectionArgs_len(args) args->nargs
+#define __Pyx_IndexFusedSelectionArgs(args_, index) (args_->args[index])
+#define __Pyx_IndexFusedSelectionKwds_Size(kwds) __Pyx_PyTuple_GET_SIZE(kwds)
+#define __Pyx_IndexFusedSelectionKwds_Contains(kwnames, name) PySequence_Contains(kwnames, name)
+static CYTHON_INLINE PyObject *__Pyx_IndexFusedSelectionKwds(__pyx_FusedSelectionCallArgs *args, PyObject *kwnames, PyObject *name)  {
+    Py_ssize_t index = PySequence_Index(kwnames, name);
+    if (unlikely(index < 0)) {
+        return NULL;
+    }
+    return args->args[args->nargs+index];
+}
 #else
 typedef PyObject __pyx_FusedSelectionCallArgs;
 #define __pyx_FusedSelectionCallArgs *__pyx_FusedSelectionCallArgs_get(args) args
+#define __Pyx_IndexFusedSelectionArgs_len(args) __Pyx_PyTuple_GET_SIZE(args)
+#define __Pyx_IndexFusedSelectionKwds_Size(kwds) PyDict_Size(kwds)
+#define __Pyx_IndexFusedSelectionKwds_Contains(kwds, name) PyDict_Contains(kwds, name)
 #define __Pyx_IndexFusedSelectionArgs(args, index) __Pyx_PyTuple_GET_ITEM(args, index)
-#define __Pyx_IndexFusedSelectionArgs(args, kwnames, name) PyDict_GetItem(kwnames, name)
+#define __Pyx_IndexFusedSelectionArgs(args, kwds, name) PyDict_GetItem(kwnames, name)
 #endif
 
 //////////////////// FusedFunctionFromSharedModule /////////////////////
@@ -1648,8 +1661,10 @@ static PyObject *__pyx_FusedFunction_New(PyMethodDef *ml, int flags,
                                          PyObject *qualname, PyObject *closure,
                                          PyObject *module, PyObject *globals,
                                          PyObject *code);
+static void __Pyx_FusedFunction_setup_signatures(PyObject *f, PyObject *signatures); /* proto */
 
 static PyTypeObject *__Pyx_Get_FusedFunction_Type(void);
+
 
 //////////////////// FusedFunction ////////////////////
 //@requires: CythonFunctionShared
@@ -1950,12 +1965,6 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
         args = new_args;
     }
 
-#if CYTHON_VECTORCALL
-    // In vectorcall mode, resolving the binding function always goes
-    // through vectorcall. Calling the individual functions might or
-    // might not do.
-    assert(!binding_func->__signatures__);
-#else
     if (binding_func->__signatures__) {
         PyObject *tup;
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
@@ -1984,7 +1993,6 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
 
         func = new_func;
     }
-#endif
 
     result = __pyx_FusedFunction_callfunction(func, args, kw);
 bad:
@@ -1998,7 +2006,6 @@ static PyObject *
 __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_t nargsf, PyObject *kwnames)
 {
     __pyx_FusedFunctionObject *binding_func = __Pyx_as_FusedFunctionObject(func);
-    __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
 
     Py_ssize_t argc = __Pyx_PyVectorcall_NARGS(nargsf);
     PyObject *const *new_args = NULL;
@@ -2008,8 +2015,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     PyObject *result = NULL;
     vectorcallfunc vcall;
     int vcall_result;
-    int is_staticmethod = cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD;
-
+    
     if (binding_func->self) {
         // Bound method call, put 'self' in the args "tuple"
         PyObject *self;
@@ -2033,6 +2039,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     }
 
     if (binding_func->__signatures__) {
+        __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
         if (unlikely(__Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(cyfunc), &vcall))) {
             goto bad;
         }
@@ -2045,20 +2052,18 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
         if (unlikely(!callargs_holder)) {
             goto bad;
         }
-        if (is_staticmethod && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS) {
-            // FIXME: this seems wrong, but we must currently pass the signatures dict as 'self' argument
-            PyObject *tup[3] = {
-                NULL,
-                callargs_holder, cyfunc->defaults_tuple
-            };
-            new_func = vcall(binding_func->__signatures__, tup+1, 2 & __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
-        } else {
-            PyObject *tup[4] = {
-                NULL,
-                binding_func->__signatures__, callargs_holder, cyfunc->defaults_tuple
-            };
-            new_func = vcall(func, tup+1, 3 & __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
-        }
+
+        // Staticmethod case is not handled by vectorcall
+        assert(!(cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS));
+
+        PyObject *tup[5] = {
+            NULL,
+            binding_func->__signatures__,
+            callargs_holder,
+            kwnames == NULL ? Py_None : kwnames,
+            cyfunc->defaults_tuple
+        };
+        new_func = vcall(func, tup+1, 4 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
         Py_DECREF(callargs_holder);
 
         if (unlikely(!new_func))
@@ -2099,26 +2104,29 @@ bad:
 static PyObject *
 __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
 {
-    vectorcallfunc vcall;
-    printf("AAAA\n");
-    int vcall_result = __Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(func), &vcall);
-    if (vcall) {
-        printf("BBBB\n");
-        // The underlying function does support vectorcall.
-        return PyVectorcall_Call(func, args, kwds);
-    } else {
-        if (unlikely(vcall_result)) {
-            return NULL;
-        }
-        printf("CCCC\n");
-        // Underlying function does not support vectorcall.
+    __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
+    if (cyfunc->flags & __Pyx_CYFUNCTION_CCLASS && cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD) {
         return __pyx_FusedFunction_call_no_vectorcall(func, args, kwds);
     }
+    return PyVectorcall_Call(func, args, kwds);
 }
 
 #else
 #define __pyx_FusedFunction_call __pyx_FusedFunction_call_no_vectorcall
 #endif
+
+static void __Pyx_FusedFunction_setup_signatures(PyObject *f, PyObject *signatures) {
+    __Pyx_as_FusedFunctionObject(f)->__signatures__ = signatures;
+#if CYTHON_VECTORCALL
+    // There isn't a good way of doing the "pass the signatures as self" trick
+    // with vectorcall. 
+    __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(f);
+    __Pyx_CyFunction_func_vectorcall(cyfunc) =
+        (cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS) ?
+        NULL :
+        __pyx_FusedFunction_call_vectorcall;
+#endif
+}
 
 static PyMemberDef __pyx_FusedFunction_members[] = {
     {"__self__", T_OBJECT_EX, offsetof(__pyx_FusedFunctionObject, self), __PYX_SHARED_RELATIVE_OFFSET | READONLY, 0},
