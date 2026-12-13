@@ -1669,6 +1669,7 @@ static PyTypeObject *__Pyx_Get_FusedFunction_Type(void);
 //////////////////// FusedFunction ////////////////////
 //@requires: CythonFunctionShared
 //@requires: FusedFunctionPerModule
+//@requires: ObjectHandling.c::VectorcallToTupleAndDict
 //@substitute: naming
 
 static PyObject *
