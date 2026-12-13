@@ -2468,9 +2468,10 @@ if VALUE is not None:
         node.stats.insert(0, node.py_func)
         self.visitchild(node, 'py_func')
         node.update_fused_defnode_entry(env)
-        # For the moment, fused functions do not support METH_FASTCALL
+        # For the moment, staticmethod fused functions do not support METH_FASTCALL
         call_signature = node.py_func.entry.signature
-        #call_signature.use_fastcall = call_signature.FastcallUsed.NO
+        if node.node.is_staticmethod:
+            call_signature.use_fastcall = call_signature.FastcallUsed.NO
         pycfunc = ExprNodes.PyCFunctionNode.from_defnode(node.py_func, binding=True)
         pycfunc = ExprNodes.ProxyNode(pycfunc.coerce_to_temp(env))
         node.resulting_fused_function = pycfunc

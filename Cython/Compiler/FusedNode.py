@@ -916,9 +916,10 @@ class FusedCFuncDefNode(StatListNode):
         """
         Create the __signatures__ dict of PyCFunctionNode specializations.
         """
-        # For the moment, fused functions do not support METH_FASTCALL
-        #for node in nodes:
-        #    node.entry.signature.use_fastcall = node.entry.signature.FastcallUsed.NO
+        # For the moment, staticmethod fused functions do not support METH_FASTCALL
+        if self.node.is_staticmethod:
+            for node in nodes:
+                node.entry.signature.use_fastcall = node.entry.signature.FastcallUsed.NO
 
         signatures = [StringEncoding.EncodedString(node.specialized_signature_string)
                       for node in nodes]

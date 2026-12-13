@@ -1965,6 +1965,9 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
         args = new_args;
     }
 
+#if CYTHON_VECTORCALL
+    assert(!binding_func->__signatures__); // Bound functions should go through vectorcall
+#else
     if (binding_func->__signatures__) {
         PyObject *tup;
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
@@ -1993,6 +1996,7 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
 
         func = new_func;
     }
+#endif
 
     result = __pyx_FusedFunction_callfunction(func, args, kw);
 bad:
@@ -2013,6 +2017,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     PyObject *old_args_minus1 = NULL;
     PyObject *new_func = NULL;
     PyObject *result = NULL;
+    PyObject *callargs_holder = NULL;
     vectorcallfunc vcall;
     int vcall_result;
     
@@ -2040,31 +2045,45 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
 
     if (binding_func->__signatures__) {
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
-        if (unlikely(__Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(cyfunc), &vcall))) {
-            goto bad;
-        }
-        assert(vcall);
+
         __pyx_FusedSelectionCallArgs callargs = {
             argc,
             args
         };
-        PyObject *callargs_holder = PyCapsule_New(&callargs, "__pyx_FusedSelectionCallArgs", NULL);
+        callargs_holder = PyCapsule_New(&callargs, "__pyx_FusedSelectionCallArgs", NULL);
         if (unlikely(!callargs_holder)) {
             goto bad;
         }
 
-        // Staticmethod case is not handled by vectorcall
-        assert(!(cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS));
+        int is_staticmethod = cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD;
+        if (is_staticmethod && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS) {
+            // FIXME: this seems wrong, but we must currently pass the signatures dict as 'self' argument.
+            // It also isn't easy to do via vectorcall so we don't.
+            PyObject *tup = PyTuple_Pack(3, callargs_holder,
+                               kwnames == NULL ? Py_None : kwnames,
+                               cyfunc->defaults_tuple);
+            if (unlikely(!tup)) goto bad;
+            new_func = __Pyx_CyFunction_CallMethod(
+                func, binding_func->__signatures__, tup, NULL);
+            Py_DECREF(tup);
+        } else {
+            if (unlikely(__Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(cyfunc), &vcall))) {
+                goto bad;
+            }
+            assert(vcall);
 
-        PyObject *tup[5] = {
-            NULL,
-            binding_func->__signatures__,
-            callargs_holder,
-            kwnames == NULL ? Py_None : kwnames,
-            cyfunc->defaults_tuple
-        };
-        new_func = vcall(func, tup+1, 4 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
-        Py_DECREF(callargs_holder);
+            // Staticmethod case is not handled by vectorcall
+            assert(!(cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS));
+
+            PyObject *tup[5] = {
+                NULL,
+                binding_func->__signatures__,
+                callargs_holder,
+                kwnames == NULL ? Py_None : kwnames,
+                cyfunc->defaults_tuple
+            };
+            new_func = vcall(func, tup+1, 4 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+        }
 
         if (unlikely(!new_func))
             goto bad;
@@ -2073,7 +2092,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
 
         func = new_func;
     }
-
+    
     vcall_result = __Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(__Pyx_as_CyFunctionObject(func)), &vcall);
     if (vcall) {
         result = vcall(func, args, argc, kwnames);
@@ -2096,7 +2115,8 @@ bad:
     } else if (new_args) {
         // We've re-used the memory for args.
         ((PyObject**)new_args)[0] = old_args_minus1;
-    }    
+    }
+    Py_XDECREF(callargs_holder);
     Py_XDECREF(new_func);
     return result;
 }
@@ -2104,11 +2124,24 @@ bad:
 static PyObject *
 __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
 {
-    __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
-    if (cyfunc->flags & __Pyx_CYFUNCTION_CCLASS && cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD) {
-        return __pyx_FusedFunction_call_no_vectorcall(func, args, kwds);
+    __pyx_FusedFunctionObject *fused = __Pyx_as_FusedFunctionObject(func);
+    if (fused->__signatures__) {
+        // bound functions always go through vectorcall.
+        return PyVectorcall_Call(func, args, kwds);
     }
-    return PyVectorcall_Call(func, args, kwds);
+
+    vectorcallfunc vcall;
+    int vcall_result = __Pyx_CyFunction_CalculateVectorcall(
+        __Pyx_CyFunction_MethodDef(__Pyx_as_CyFunctionObject(func)),
+        &vcall
+    );
+    if (vcall) {
+        return PyVectorcall_Call(func, args, kwds);
+    }
+    if (unlikely(vcall_result)) {
+        return NULL;
+    }
+    return __pyx_FusedFunction_call_no_vectorcall(func, args, kwds);
 }
 
 #else
@@ -2118,13 +2151,8 @@ __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
 static void __Pyx_FusedFunction_setup_signatures(PyObject *f, PyObject *signatures) {
     __Pyx_as_FusedFunctionObject(f)->__signatures__ = signatures;
 #if CYTHON_VECTORCALL
-    // There isn't a good way of doing the "pass the signatures as self" trick
-    // with vectorcall. 
     __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(f);
-    __Pyx_CyFunction_func_vectorcall(cyfunc) =
-        (cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS) ?
-        NULL :
-        __pyx_FusedFunction_call_vectorcall;
+    __Pyx_CyFunction_func_vectorcall(cyfunc) = __pyx_FusedFunction_call_vectorcall;
 #endif
 }
 
