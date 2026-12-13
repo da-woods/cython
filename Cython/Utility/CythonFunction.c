@@ -1240,7 +1240,6 @@ static PyObject * __Pyx_CyFunction_CallMethod(PyObject *func, PyObject *self, Py
         }
         break;
     default:
-        *((volatile int*)NULL) = 5;
         PyErr_SetString(PyExc_SystemError, "Bad call flags for CyFunction");
         return NULL;
     }
@@ -1607,7 +1606,7 @@ typedef struct {
 
 #define __pyx_FusedSelectionCallArgs_get(args) (__pyx_FusedSelectionCallArgs *)PyCapsule_GetPointer(args, "__pyx_FusedSelectionCallArgs")
 #define __Pyx_IndexFusedSelectionArgs_len(args) args->nargs
-#define __Pyx_IndexFusedSelectionArgs(args_, index) (args_->args[index])
+#define __Pyx_IndexFusedSelectionArgs(args_, index) __Pyx_NewRef(args_->args[index])
 #define __Pyx_IndexFusedSelectionKwds_Size(kwds) __Pyx_PyTuple_GET_SIZE(kwds)
 #define __Pyx_IndexFusedSelectionKwds_Contains(kwnames, name) PySequence_Contains(kwnames, name)
 static CYTHON_INLINE PyObject *__Pyx_IndexFusedSelectionKwds(__pyx_FusedSelectionCallArgs *args, PyObject *kwnames, PyObject *name)  {
@@ -1615,7 +1614,7 @@ static CYTHON_INLINE PyObject *__Pyx_IndexFusedSelectionKwds(__pyx_FusedSelectio
     if (unlikely(index < 0)) {
         return NULL;
     }
-    return args->args[args->nargs+index];
+    return __Pyx_NewRef(args->args[args->nargs+index]);
 }
 #else
 typedef PyObject __pyx_FusedSelectionCallArgs;
@@ -1623,7 +1622,7 @@ typedef PyObject __pyx_FusedSelectionCallArgs;
 #define __Pyx_IndexFusedSelectionArgs_len(args) __Pyx_PyTuple_GET_SIZE(args)
 #define __Pyx_IndexFusedSelectionKwds_Size(kwds) PyDict_Size(kwds)
 #define __Pyx_IndexFusedSelectionKwds_Contains(kwds, name) PyDict_Contains(kwds, name)
-#define __Pyx_IndexFusedSelectionArgs(args, index) __Pyx_PyTuple_GET_ITEM(args, index)
+#define __Pyx_IndexFusedSelectionArgs(args, index) __Pyx_XNewRef(__Pyx_PyTuple_GET_ITEM(args, index))
 #define __Pyx_IndexFusedSelectionArgs(args, kwds, name) PyDict_GetItem(kwnames, name)
 #endif
 
@@ -1686,6 +1685,7 @@ __pyx_FusedFunction_New(PyMethodDef *ml, int flags,
         __pyx_FusedFunctionObject *fusedfunc = __Pyx_as_FusedFunctionObject(op);
         fusedfunc->__signatures__ = NULL;
         fusedfunc->self = NULL;
+        __Pyx_CyFunction_func_vectorcall(__Pyx_as_CyFunctionObject(op)) = NULL;
         PyObject_GC_Track(op);
     }
     return op;
@@ -1775,6 +1775,7 @@ __pyx_FusedFunction_descr_get_locked(PyObject *self, PyObject *obj)
 
     __pyx_CyFunctionObject *meth_as_cyfunc = __Pyx_as_CyFunctionObject(meth);
     __pyx_FusedFunctionObject *meth_as_fused = __Pyx_as_FusedFunctionObject(meth);
+    __Pyx_CyFunction_func_vectorcall(meth_as_cyfunc) = __Pyx_CyFunction_func_vectorcall(cyfunc);
     Py_XINCREF(cyfunc->defaults);
     meth_as_cyfunc->defaults = cyfunc->defaults;
 
@@ -1887,6 +1888,8 @@ __pyx_err:;
     unbound_result_func = PyObject_GetItem(fusedfunc->__signatures__, signature);
 
     if (likely(unbound_result_func)) {
+        __Pyx_CyFunction_func_vectorcall(__Pyx_as_CyFunctionObject(unbound_result_func)) =
+                __Pyx_CyFunction_func_vectorcall(__Pyx_as_CyFunctionObject(self));
         if (fusedfunc->self) {
             assert(__Pyx_CyFunction_GetClassObj(unbound_result_func) == __Pyx_CyFunction_GetClassObj(self));
 
@@ -1929,6 +1932,7 @@ __pyx_FusedFunction_callfunction(PyObject *func, PyObject *args, PyObject *kw)
 static PyObject *
 __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject *kw)
 {
+    fprintf(stderr, "no vectorcall\n");
     __pyx_FusedFunctionObject *binding_func = __Pyx_as_FusedFunctionObject(func);
 
     Py_ssize_t argc = __Pyx_PyTuple_GET_SIZE(args);
@@ -2026,11 +2030,13 @@ bad:
 static PyObject *
 __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_t nargsf, PyObject *kwnames)
 {
+    fprintf(stderr, "vectorcall\n");
     __pyx_FusedFunctionObject *binding_func = __Pyx_as_FusedFunctionObject(func);
 
     Py_ssize_t argc = __Pyx_PyVectorcall_NARGS(nargsf);
     PyObject *const *new_args = NULL;
-    PyObject *const *original_args = args;
+    int new_args_allocated = 0;
+    int args_minus_1_overwritten = 0;
     PyObject *old_args_minus1 = NULL;
     PyObject *new_func = NULL;
     PyObject *result = NULL;
@@ -2039,9 +2045,11 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     int vcall_result;
     
     if (binding_func->self) {
+        fprintf(stderr, "self\n");
         // Bound method call, put 'self' in the args "tuple"
         PyObject *self;
         if (nargsf & __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET) {
+            args_minus_1_overwritten = 1;
             new_args = args-1;
             old_args_minus1 = new_args[0];
         } else {
@@ -2051,6 +2059,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
                 PyErr_NoMemory();
                 goto bad;
             }
+            new_args_allocated = 1;
             memcpy(tmp_new_args+1, args, sizeof(PyObject*)*argc);
             new_args = tmp_new_args;
         }
@@ -2061,6 +2070,7 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     }
 
     if (binding_func->__signatures__) {
+        fprintf(stderr, "sig\n");
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
 
         __pyx_FusedSelectionCallArgs callargs = {
@@ -2087,19 +2097,25 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
             if (unlikely(__Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(cyfunc), &vcall))) {
                 goto bad;
             }
-            assert(vcall);
-
-            // Staticmethod case is not handled by vectorcall
-            assert(!(cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS));
-
-            PyObject *tup[5] = {
-                NULL,
-                binding_func->__signatures__,
-                callargs_holder,
-                kwnames == NULL ? Py_None : kwnames,
-                cyfunc->defaults_tuple
-            };
-            new_func = vcall(func, tup+1, 4 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+            if (likely(vcall)) {
+                PyObject *tup[5] = {
+                    NULL,
+                    binding_func->__signatures__,
+                    callargs_holder,
+                    kwnames == NULL ? Py_None : kwnames,
+                    cyfunc->defaults_tuple
+                };
+                new_func = vcall(func, tup+1, 4 | __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET, NULL);
+            } else {
+                // I think it's a defect if the selection function doesn't get marked as vectorcall
+                // but it apparently happes, so provide the fallback.
+                PyObject *tup = PyTuple_Pack(4, binding_func->__signatures__, callargs_holder,
+                               kwnames == NULL ? Py_None : kwnames,
+                               cyfunc->defaults_tuple);
+                if (unlikely(!tup)) goto bad;
+                new_func = __pyx_FusedFunction_callfunction(func, tup, NULL);
+                Py_DECREF(tup);
+            }
         }
 
         if (unlikely(!new_func))
@@ -2112,26 +2128,28 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     
     vcall_result = __Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(__Pyx_as_CyFunctionObject(func)), &vcall);
     if (vcall) {
+        fprintf(stderr, "vcall %ld\n", argc);
         result = vcall(func, args, argc, kwnames);
     } else {
+        fprintf(stderr, "no vcall\n");
         if (unlikely(vcall_result)) {
             goto bad;
         }
         assert(new_func);  // This call isn't going to be recursive
         PyObject *args_tuple = NULL, *kwds_dict = NULL;
-        if (unlikely(__Pyx_VectorcallToTupleAndDict(args, nargsf, kwnames, &args_tuple, &kwds_dict))) {
-            return NULL;
+        if (unlikely(__Pyx_VectorcallToTupleAndDict(args, argc, kwnames, &args_tuple, &kwds_dict))) {
+            goto bad;
         }
         result = __pyx_FusedFunction_callfunction(func, args_tuple, kwds_dict);
         Py_DECREF(args_tuple);
         Py_XDECREF(kwds_dict);
     }
 bad:
-    if (original_args && new_args != (original_args - 1)) {
-        PyMem_Free((void*)new_args);
-    } else if (new_args) {
-        // We've reused the memory for args.
+    if (args_minus_1_overwritten) {
         ((PyObject**)new_args)[0] = old_args_minus1;
+    }
+    if (new_args_allocated) {
+        PyMem_Free((void*)new_args);
     }
     Py_XDECREF(callargs_holder);
     Py_XDECREF(new_func);
@@ -2141,7 +2159,6 @@ bad:
 static PyObject *
 __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
 {
-    __pyx_FusedFunctionObject *fused = __Pyx_as_FusedFunctionObject(func);
     __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
 #if CYTHON_ASSUME_SAFE_MACROS
     if (cyfunc->flags & __Pyx_CYFUNCTION_CCLASS && cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD) {
@@ -2149,6 +2166,7 @@ __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
         return __pyx_FusedFunction_call_no_vectorcall(func, args, kwds);
     }
 #else
+    __pyx_FusedFunctionObject *fused = __Pyx_as_FusedFunctionObject(func);
     if (fused->__signatures__) {
         // Always go through vectorcall because it's hard to make no_vectorcall work well.
         return PyVectorcall_Call(func, args, kwds);

@@ -793,7 +793,6 @@ class FusedCFuncDefNode(StatListNode):
 
         fragment_code = pyx_code.getvalue()
         # print(decl_code.getvalue())
-        # print(fragment_code)
         # print(''.join(f"{i:3d}  {line}" for i, line in enumerate(fragment_code.splitlines(keepends=True))))
         from .Optimize import ConstantFolding
         fragment = TreeFragment.TreeFragment(
@@ -916,8 +915,8 @@ class FusedCFuncDefNode(StatListNode):
         Create the __signatures__ dict of PyCFunctionNode specializations.
         """
         # For the moment, staticmethod fused functions do not support METH_FASTCALL
-        if self.node.is_staticmethod:
-            for node in nodes:
+        for node in nodes:
+            if node.entry.signature.is_staticmethod:
                 node.entry.signature.use_fastcall = node.entry.signature.FastcallUsed.NO
 
         signatures = [StringEncoding.EncodedString(node.specialized_signature_string)

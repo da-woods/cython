@@ -245,6 +245,7 @@ def args_kwargs(fused_t obj, cython.floating myf = 1.2, *args, **kwargs):
     print obj, "%.2f" % myf, "%.2f" % f, args, kwargs
 
 
+# TODO TODO TODO bound staticmethod and classmethod versions of this
 def test_intentionally_non_vectorcall(*args, fused_t kwarg):
     """
     >>> test_intentionally_non_vectorcall(kwarg="hello")
@@ -255,10 +256,10 @@ def test_intentionally_non_vectorcall(*args, fused_t kwarg):
     str object 'hello'
     >>> test_intentionally_non_vectorcall(kwarg=2)
     ()
-    int 2
+    long 2
     """
     print args
-    print cython.typeof(kwarg), kwargs
+    print cython.typeof(kwarg), kwarg
 
 
 class BaseClass(object):
