@@ -2129,7 +2129,7 @@ bad:
     if (original_args && new_args != (original_args - 1)) {
         PyMem_Free((void*)new_args);
     } else if (new_args) {
-        // We've re-used the memory for args.
+        // We've reused the memory for args.
         ((PyObject**)new_args)[0] = old_args_minus1;
     }
     Py_XDECREF(callargs_holder);
