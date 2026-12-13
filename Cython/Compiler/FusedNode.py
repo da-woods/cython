@@ -792,7 +792,6 @@ class FusedCFuncDefNode(StatListNode):
             )
 
         fragment_code = pyx_code.getvalue()
-        print(fragment_code)
         # print(decl_code.getvalue())
         # print(fragment_code)
         # print(''.join(f"{i:3d}  {line}" for i, line in enumerate(fragment_code.splitlines(keepends=True))))

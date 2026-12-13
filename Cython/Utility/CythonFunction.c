@@ -1934,6 +1934,7 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
     PyObject *new_args = NULL;
     PyObject *new_func = NULL;
     PyObject *result = NULL;
+    PyObject *callargs_holder = NULL;
     #if !CYTHON_ASSUME_SAFE_SIZE
     if (unlikely(argc < 0)) return NULL;
     #endif
@@ -1965,23 +1966,36 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
         args = new_args;
     }
 
-#if CYTHON_VECTORCALL
-    assert(!binding_func->__signatures__); // Bound functions should go through vectorcall
-#else
     if (binding_func->__signatures__) {
         PyObject *tup;
+#if CYTHON_VECTORCALL && CYTHON_ASSUME_SAFE_MACROS
+        __pyx_FusedSelectionCallArgs callargs = {
+            argc,
+            &PyTuple_GET_ITEM(args, 0)
+        };
+        callargs_holder = PyCapsule_New(&callargs, "__pyx_FusedSelectionCallArgs", NULL);
+        if (unlikely(!callargs_holder)) {
+            goto bad;
+        }
+#elif CYTHON_VECTORCALL
+        // If not "assume safe macros" we can't efficiently get vectorcall args from args.
+        // and therefore we should always go through the vectorcall version for selection.
+        assert(0);
+#else
+        callargs_holder = args;
+#endif
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
         int is_staticmethod = cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD;
         if (is_staticmethod && cyfunc->flags & __Pyx_CYFUNCTION_CCLASS) {
             // FIXME: this seems wrong, but we must currently pass the signatures dict as 'self' argument
-            tup = PyTuple_Pack(3, args,
+            tup = PyTuple_Pack(3, callargs_holder,
                                kw == NULL ? Py_None : kw,
                                cyfunc->defaults_tuple);
             if (unlikely(!tup)) goto bad;
             new_func = __Pyx_CyFunction_CallMethod(
                 func, binding_func->__signatures__, tup, NULL);
         } else {
-            tup = PyTuple_Pack(4, binding_func->__signatures__, args,
+            tup = PyTuple_Pack(4, binding_func->__signatures__, callargs_holder,
                                kw == NULL ? Py_None : kw,
                                cyfunc->defaults_tuple);
             if (unlikely(!tup)) goto bad;
@@ -1996,10 +2010,12 @@ __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject 
 
         func = new_func;
     }
-#endif
 
     result = __pyx_FusedFunction_callfunction(func, args, kw);
 bad:
+#if CYTHON_VECTORCALL
+    Py_XDECREF(callargs_holder);
+#endif
     Py_XDECREF(new_args);
     Py_XDECREF(new_func);
     return result;
@@ -2125,14 +2141,23 @@ static PyObject *
 __pyx_FusedFunction_call(PyObject *func, PyObject *args, PyObject *kwds)
 {
     __pyx_FusedFunctionObject *fused = __Pyx_as_FusedFunctionObject(func);
+    __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
+#if CYTHON_ASSUME_SAFE_MACROS
+    if (cyfunc->flags & __Pyx_CYFUNCTION_CCLASS && cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD) {
+        // staticmethod is hard to make work well with vectorcall.
+        return __pyx_FusedFunction_call_no_vectorcall(func, args, kwds);
+    }
+#else
     if (fused->__signatures__) {
-        // bound functions always go through vectorcall.
+        // Always go through vectorcall because it's hard to make no_vectorcall work well.
         return PyVectorcall_Call(func, args, kwds);
     }
+#endif
 
+    // Otherwise, go through vectorcall if it looks like it'll be more efficient.
     vectorcallfunc vcall;
     int vcall_result = __Pyx_CyFunction_CalculateVectorcall(
-        __Pyx_CyFunction_MethodDef(__Pyx_as_CyFunctionObject(func)),
+        __Pyx_CyFunction_MethodDef(cyfunc),
         &vcall
     );
     if (vcall) {
@@ -2152,7 +2177,16 @@ static void __Pyx_FusedFunction_setup_signatures(PyObject *f, PyObject *signatur
     __Pyx_as_FusedFunctionObject(f)->__signatures__ = signatures;
 #if CYTHON_VECTORCALL
     __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(f);
-    __Pyx_CyFunction_func_vectorcall(cyfunc) = __pyx_FusedFunction_call_vectorcall;
+#if CYTHON_ASSUME_SAFE_MACROS
+    if (cyfunc->flags & __Pyx_CYFUNCTION_CCLASS && cyfunc->flags & __Pyx_CYFUNCTION_STATICMETHOD) {
+        // The "pass __signatures__ as self" trick doesn't work easily for vectorcall, and
+        // so in this case vectorcall would make it less efficient. 
+        __Pyx_CyFunction_func_vectorcall(cyfunc) = NULL;
+    } else
+#endif
+    {
+        __Pyx_CyFunction_func_vectorcall(cyfunc) = __pyx_FusedFunction_call_vectorcall;
+    }
 #endif
 }
 
