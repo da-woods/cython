@@ -1932,7 +1932,6 @@ __pyx_FusedFunction_callfunction(PyObject *func, PyObject *args, PyObject *kw)
 static PyObject *
 __pyx_FusedFunction_call_no_vectorcall(PyObject *func, PyObject *args, PyObject *kw)
 {
-    fprintf(stderr, "no vectorcall\n");
     __pyx_FusedFunctionObject *binding_func = __Pyx_as_FusedFunctionObject(func);
 
     Py_ssize_t argc = __Pyx_PyTuple_GET_SIZE(args);
@@ -2030,7 +2029,6 @@ bad:
 static PyObject *
 __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_t nargsf, PyObject *kwnames)
 {
-    fprintf(stderr, "vectorcall\n");
     __pyx_FusedFunctionObject *binding_func = __Pyx_as_FusedFunctionObject(func);
 
     Py_ssize_t argc = __Pyx_PyVectorcall_NARGS(nargsf);
@@ -2045,7 +2043,6 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     int vcall_result;
     
     if (binding_func->self) {
-        fprintf(stderr, "self\n");
         // Bound method call, put 'self' in the args "tuple"
         PyObject *self;
         if (nargsf & __Pyx_PY_VECTORCALL_ARGUMENTS_OFFSET) {
@@ -2070,7 +2067,6 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     }
 
     if (binding_func->__signatures__) {
-        fprintf(stderr, "sig\n");
         __pyx_CyFunctionObject *cyfunc = __Pyx_as_CyFunctionObject(func);
 
         __pyx_FusedSelectionCallArgs callargs = {
@@ -2128,10 +2124,8 @@ __pyx_FusedFunction_call_vectorcall(PyObject *func, PyObject *const *args, size_
     
     vcall_result = __Pyx_CyFunction_CalculateVectorcall(__Pyx_CyFunction_MethodDef(__Pyx_as_CyFunctionObject(func)), &vcall);
     if (vcall) {
-        fprintf(stderr, "vcall %ld\n", argc);
         result = vcall(func, args, argc, kwnames);
     } else {
-        fprintf(stderr, "no vcall\n");
         if (unlikely(vcall_result)) {
             goto bad;
         }
